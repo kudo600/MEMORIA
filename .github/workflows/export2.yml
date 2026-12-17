@@ -1,0 +1,49 @@
+name: Export Android 2
+on: workflow_dispatch
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:3.6.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build APK
+        run: |
+          set -e
+          pwd
+          mkdir -p build
+          for z in *.zip; do unzip -o "$z"; done
+          FOUND=$(find . -name project.godot | head -n 1)
+          echo "Projet: $FOUND"
+          DIR=$(dirname "$FOUND")
+          if [ "$DIR" != "." ]; then cp -r "$DIR"/. .; fi
+          ls
+          ls sfx 2>/dev/null | head || true
+          mkdir -p ~/.config ~/.local/share
+          cp -r /root/.config/godot ~/.config/ 2>/dev/null || true
+          cp -r /root/.local/share/godot ~/.local/share/ 2>/dev/null || true
+          ls ~/.local/share/godot/templates/ || true
+          grep -i android ~/.config/godot/editor_settings-3.tres || true
+          KS="$PWD/debug.keystore"
+          rm -f "$KS"
+          keytool -genkeypair -v -keystore "$KS" -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" -storetype JKS
+          sed -i "s|keystore/debug=\"[^\"]*\"|keystore/debug=\"$KS\"|" export_presets.cfg
+          sed -i 's|keystore/debug_user="[^"]*"|keystore/debug_user="androiddebugkey"|' export_presets.cfg
+          sed -i 's|keystore/debug_password="[^"]*"|keystore/debug_password="android"|' export_presets.cfg
+          sed -i "s|keystore/release=\"[^\"]*\"|keystore/release=\"$KS\"|" export_presets.cfg
+          sed -i 's|keystore/release_user="[^"]*"|keystore/release_user="androiddebugkey"|' export_presets.cfg
+          sed -i 's|keystore/release_password="[^"]*"|keystore/release_password="android"|' export_presets.cfg
+          sed -i 's|custom_template/debug="[^"]*"|custom_template/debug=""|' export_presets.cfg
+          sed -i 's|custom_template/release="[^"]*"|custom_template/release=""|' export_presets.cfg
+          sed -i 's|target_sdk="[^"]*"|target_sdk="33"|' export_presets.cfg
+          sed -i 's|architectures/arm64-v8a=false|architectures/arm64-v8a=true|' export_presets.cfg
+          sed -i 's|package/signed=false|package/signed=true|' export_presets.cfg
+          PRESET=$(awk -F'"' '/^name=/{n=$2} /^platform="Android"/{print n; exit}' export_presets.cfg)
+          echo "Preset Android: $PRESET"
+          timeout 300 godot --editor --quit || true
+          godot -v --export-debug "$PRESET" build/Memoria.apk
+          ls -lh build/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Memoria-APK
+          path: build/Memoria.apk
