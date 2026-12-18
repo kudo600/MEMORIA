@@ -1,0 +1,92 @@
+name: Export Android 3
+on: workflow_dispatch
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:3.6.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build APK
+        run: |
+          set -e
+          godot --version || true
+          pwd
+          mkdir -p build
+          for z in *.zip; do unzip -o -q "$z"; done
+          FOUND=$(find . -name project.godot | head -n 1)
+          echo "Projet: $FOUND"
+          DIR=$(dirname "$FOUND")
+          if [ "$DIR" != "." ]; then cp -r "$DIR"/. .; fi
+          if [ -d sfx/sfx ]; then cp -r sfx/sfx/. sfx/; fi
+          ls
+          echo "Sons:"
+          ls sfx 2>/dev/null | head || true
+          mkdir -p ~/.config ~/.local/share
+          cp -r /root/.config/godot ~/.config/ 2>/dev/null || true
+          cp -r /root/.local/share/godot ~/.local/share/ 2>/dev/null || true
+          echo "Templates:"
+          find ~/.local/share/godot/templates -maxdepth 2 -name "*android*" 2>/dev/null || true
+          TPL=~/.local/share/godot/templates/3.6.2.stable
+          if [ ! -f "$TPL/android_debug.apk" ]; then echo "Templates manquants, telechargement"; wget -q https://github.com/godotengine/godot/releases/download/3.6.2-stable/Godot_v3.6.2-stable_export_templates.tpz -O /tmp/templates.tpz || curl -L https://github.com/godotengine/godot/releases/download/3.6.2-stable/Godot_v3.6.2-stable_export_templates.tpz -o /tmp/templates.tpz; mkdir -p "$TPL" /tmp/tpz; unzip -o -q /tmp/templates.tpz -d /tmp/tpz; cp -r /tmp/tpz/templates/. "$TPL"/; ls "$TPL" | head; fi
+          echo "Android env: $ANDROID_HOME $ANDROID_SDK_ROOT"
+          APKSIGNER=$(find /opt /usr/lib/android-sdk -name apksigner 2>/dev/null | head -n 1)
+          echo "apksigner: $APKSIGNER"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ] && [ -n "$APKSIGNER" ]; then SDK=$(dirname $(dirname $(dirname "$APKSIGNER"))); fi
+          echo "SDK: $SDK"
+          JAVA_BIN=$(readlink -f $(which java))
+          JAVA_DIR=$(dirname $(dirname "$JAVA_BIN"))
+          echo "Java: $JAVA_DIR"
+          KS="$PWD/debug.keystore"
+          rm -f "$KS"
+          keytool -genkeypair -v -keystore "$KS" -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" -storetype JKS
+          ES=~/.config/godot/editor_settings-3.tres
+          mkdir -p ~/.config/godot
+          touch "$ES"
+          grep -q 'android_sdk_path' "$ES" && sed -i "s|export/android/android_sdk_path = .*|export/android/android_sdk_path = \"$SDK\"|" "$ES" || echo "export/android/android_sdk_path = \"$SDK\"" >> "$ES"
+          grep -q 'java_sdk_path' "$ES" && sed -i "s|export/android/java_sdk_path = .*|export/android/java_sdk_path = \"$JAVA_DIR\"|" "$ES" || echo "export/android/java_sdk_path = \"$JAVA_DIR\"" >> "$ES"
+          grep -q 'debug_keystore =' "$ES" && sed -i "s|export/android/debug_keystore = .*|export/android/debug_keystore = \"$KS\"|" "$ES" || echo "export/android/debug_keystore = \"$KS\"" >> "$ES"
+          grep -q 'debug_keystore_user' "$ES" && sed -i 's|export/android/debug_keystore_user = .*|export/android/debug_keystore_user = "androiddebugkey"|' "$ES" || echo 'export/android/debug_keystore_user = "androiddebugkey"' >> "$ES"
+          grep -q 'debug_keystore_pass' "$ES" && sed -i 's|export/android/debug_keystore_pass = .*|export/android/debug_keystore_pass = "android"|' "$ES" || echo 'export/android/debug_keystore_pass = "android"' >> "$ES"
+          grep -i android "$ES" || true
+          sed -i "s|keystore/debug=\"[^\"]*\"|keystore/debug=\"$KS\"|" export_presets.cfg
+          sed -i 's|keystore/debug_user="[^"]*"|keystore/debug_user="androiddebugkey"|' export_presets.cfg
+          sed -i 's|keystore/debug_password="[^"]*"|keystore/debug_password="android"|' export_presets.cfg
+          sed -i "s|keystore/release=\"[^\"]*\"|keystore/release=\"$KS\"|" export_presets.cfg
+          sed -i 's|keystore/release_user="[^"]*"|keystore/release_user="androiddebugkey"|' export_presets.cfg
+          sed -i 's|keystore/release_password="[^"]*"|keystore/release_password="android"|' export_presets.cfg
+          sed -i 's|custom_template/debug="[^"]*"|custom_template/debug=""|' export_presets.cfg
+          sed -i 's|custom_template/release="[^"]*"|custom_template/release=""|' export_presets.cfg
+          sed -i 's|target_sdk="[^"]*"|target_sdk="33"|' export_presets.cfg
+          sed -i 's|architectures/arm64-v8a=false|architectures/arm64-v8a=true|' export_presets.cfg
+          sed -i 's|package/signed=false|package/signed=true|' export_presets.cfg
+          cat export_presets.cfg
+          PRESET=$(awk -F'"' '/^name=/{n=$2} /^platform="Android"/{print n; exit}' export_presets.cfg)
+          echo "Preset Android: $PRESET"
+          echo "Import des fichiers..."
+          godot --editor > import.log 2>&1 &
+          PID=$!
+          PREV=-1
+          SAME=0
+          for i in $(seq 1 60); do sleep 5; C=$(find .import -type f 2>/dev/null | wc -l); echo "fichiers importes: $C"; if [ "$C" = "$PREV" ]; then SAME=$((SAME+1)); else SAME=0; fi; PREV=$C; if [ "$SAME" -ge 4 ] && [ "$C" -gt 0 ]; then break; fi; if ! kill -0 $PID 2>/dev/null; then break; fi; done
+          kill $PID 2>/dev/null || true
+          sleep 2
+          kill -9 $PID 2>/dev/null || true
+          tail -n 20 import.log || true
+          echo "=== ERREURS IMPORT ==="
+          grep -iE "error|failed" import.log | head -n 30 || true
+          set +e
+          godot --export-debug "$PRESET" build/Memoria.apk > export.log 2>&1
+          CODE=$?
+          echo "Export code: $CODE"
+          tail -n 40 export.log
+          ls -lh build/
+          echo "=== ERREURS EXPORT ==="
+          grep -iE "error|failed|not found|invalid|apksigner|template|sdk|keystore|missing" export.log | head -n 40
+          if [ "$CODE" != "0" ]; then echo "Deuxieme essai"; godot --export-debug "$PRESET" build/Memoria.apk > export2.log 2>&1; CODE=$?; echo "Export2 code: $CODE"; tail -n 40 export2.log; ls -lh build/; echo "=== ERREURS EXPORT 2 ==="; grep -iE "error|failed|not found|invalid|apksigner|template|sdk|keystore|missing" export2.log | head -n 40; fi
+          exit $CODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Memoria-APK
+          path: build/Memoria.apk
